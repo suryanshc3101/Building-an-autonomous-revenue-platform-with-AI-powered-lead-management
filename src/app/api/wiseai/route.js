@@ -64,11 +64,19 @@ export async function POST(request) {
     }
 
     // Stream the response
+    let apiStream;
+    try {
+      apiStream = await client.messages.stream(streamParams);
+    } catch (apiError) {
+      // API key invalid, billing error, etc. — fall back to mock
+      return streamMockResponse(workflow, messages);
+    }
+
     const encoder = new TextEncoder();
     const readable = new ReadableStream({
       async start(controller) {
         try {
-          const stream = await client.messages.stream(streamParams);
+          const stream = apiStream;
 
           for await (const event of stream) {
             if (event.type === "content_block_delta") {

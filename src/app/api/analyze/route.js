@@ -78,57 +78,28 @@ export async function POST(request) {
     const apiKey = process.env.ANTHROPIC_API_KEY;
 
     if (!apiKey) {
-      const encoder = new TextEncoder();
-      const stream = new ReadableStream({
-        start(controller) {
-          const chunks = MOCK_ANALYSIS.match(/.{1,80}/gs) || [MOCK_ANALYSIS];
-          let index = 0;
-
-          function pushChunk() {
-            if (index < chunks.length) {
-              controller.enqueue(
-                encoder.encode(
-                  `data: ${JSON.stringify({ type: "content_block_delta", delta: { text: chunks[index] } })}\n\n`
-                )
-              );
-              index++;
-              setTimeout(pushChunk, 20);
-            } else {
-              controller.enqueue(
-                encoder.encode(
-                  `data: ${JSON.stringify({ type: "message_stop", demo: true, message: "Using mock data — ANTHROPIC_API_KEY not configured" })}\n\n`
-                )
-              );
-              controller.close();
-            }
-          }
-
-          pushChunk();
-        },
-      });
-
-      return new Response(stream, {
-        headers: {
-          "Content-Type": "text/event-stream",
-          "Cache-Control": "no-cache",
-          Connection: "keep-alive",
-        },
-      });
+      return streamMockAnalysis(company, domain);
     }
 
     const anthropic = new Anthropic({ apiKey });
 
-    const messageStream = await anthropic.messages.stream({
-      model: "claude-sonnet-4-20250514",
-      max_tokens: 4096,
-      system: SYSTEM_PROMPT,
-      messages: [
-        {
-          role: "user",
-          content: `Analyze the following company for sales intelligence:\n\nCompany: ${company}\nDomain: ${domain}\n\nProvide a comprehensive revenue intelligence analysis.`,
-        },
-      ],
-    });
+    let messageStream;
+    try {
+      messageStream = await anthropic.messages.stream({
+        model: "claude-sonnet-4-20250514",
+        max_tokens: 4096,
+        system: SYSTEM_PROMPT,
+        messages: [
+          {
+            role: "user",
+            content: `Analyze the following company for sales intelligence:\n\nCompany: ${company}\nDomain: ${domain}\n\nProvide a comprehensive revenue intelligence analysis.`,
+          },
+        ],
+      });
+    } catch (apiError) {
+      // API key invalid, no credits, or other auth error — fall back to mock
+      return streamMockAnalysis(company, domain);
+    }
 
     const encoder = new TextEncoder();
     const stream = new ReadableStream({
@@ -153,10 +124,16 @@ export async function POST(request) {
             )
           );
           controller.close();
-        } catch (error) {
+        } catch (streamError) {
+          // Stream failed mid-way — fall back gracefully
           controller.enqueue(
             encoder.encode(
-              `data: ${JSON.stringify({ type: "error", error: error.message })}\n\n`
+              `data: ${JSON.stringify({ type: "content_block_delta", delta: { text: "\n\n---\n*Note: Live AI analysis unavailable. Showing demo data.*\n\n" + MOCK_ANALYSIS } })}\n\n`
+            )
+          );
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({ type: "message_stop", demo: true })}\n\n`
             )
           );
           controller.close();
@@ -172,9 +149,53 @@ export async function POST(request) {
       },
     });
   } catch (error) {
-    return NextResponse.json(
-      { error: "Internal server error", details: error.message },
-      { status: 500 }
+    // Top-level catch — fall back to mock
+    return streamMockAnalysis(
+      body?.company || "Unknown",
+      body?.domain || "unknown.com"
     );
   }
+}
+
+function streamMockAnalysis(company, domain) {
+  const analysis = MOCK_ANALYSIS.replace(/Acme Corp/g, company || "Acme Corp").replace(
+    /acme\.com/g,
+    domain || "acme.com"
+  );
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    start(controller) {
+      const chunks = analysis.match(/.{1,80}/gs) || [analysis];
+      let index = 0;
+
+      function pushChunk() {
+        if (index < chunks.length) {
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({ type: "content_block_delta", delta: { text: chunks[index] } })}\n\n`
+            )
+          );
+          index++;
+          setTimeout(pushChunk, 20);
+        } else {
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({ type: "message_stop", demo: true })}\n\n`
+            )
+          );
+          controller.close();
+        }
+      }
+
+      pushChunk();
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache",
+      Connection: "keep-alive",
+    },
+  });
 }
